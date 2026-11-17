@@ -3,10 +3,10 @@
 Spalten: projekt_id, kunde_id, waehrung, projekt_start, projekt_end,
          projektbudget_fw, zahlungsmodell, projekt_beschreibung
 
-1) Einmalig lokal (liest die Excel, schreibt Startdatei + verteilung.json):
+1) Einmalig lokal (liest die Excel, schreibt Startdatei + Verteilung.json):
      python generate_projekte.py start --excel Stammdaten.xlsx -o eingang [--upload]
-2) Danach beliebig oft neue Projekte (braucht nur verteilung.json, keine Excel):
-     python generate_projekte.py neu -n 3 --verteilung verteilung.json -o eingang [--upload]
+2) Danach beliebig oft neue Projekte (braucht nur Verteilung.json, keine Excel):
+     python generate_projekte.py neu -n 3 --Verteilung Verteilung.json -o eingang [--upload]
 
 --upload lädt die Datei in den Storage-Container "eingang" (Umgebungsvariable STORAGE_CONN)
 und legt den Zählerstand (IDs) im Container "steuerung" ab.
@@ -98,7 +98,7 @@ def start(a):
     ver = {"mu": float(logs.mean()), "sigma": float(logs.std()), "laender": gew,
            "beschreibungen": sorted(k["Projekt"].unique()), "zaehler": zaehler}
     out = Path(a.o); out.mkdir(parents=True, exist_ok=True)
-    (out / "verteilung.json").write_text(json.dumps(ver, ensure_ascii=False, indent=1))
+    (out / "Verteilung.json").write_text(json.dumps(ver, ensure_ascii=False, indent=1))
     speichere_zaehler(a, zaehler)
     schreibe(zeilen, out / "stammdaten_start.csv", a)
 
@@ -106,7 +106,7 @@ def start(a):
 # ---------- Modus neu ----------
 def neu(a):
     rng = random.Random(a.seed)
-    ver = json.loads(Path(a.verteilung).read_text())
+    ver = json.loads(Path(a.Verteilung).read_text())
     z = lade_zaehler(a, ver["zaehler"])
     pres = list(ver["laender"]); gew = [ver["laender"][p]["anzahl"] for p in pres]
     von = date.fromisoformat(a.start_von) if a.start_von else date.today()
@@ -131,7 +131,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("modus", choices=["start", "neu"])
     ap.add_argument("--excel", help="nur für 'start'")
-    ap.add_argument("--verteilung", default="verteilung.json", help="nur für 'neu'")
+    ap.add_argument("--Verteilung", default="Verteilung.json", help="nur für 'neu'")
     ap.add_argument("-o", default="eingang")
     ap.add_argument("-n", type=int, default=3, help="neue Projekte pro Datei (Standard 3 pro Woche)")
     ap.add_argument("--seed", type=int, default=None)
