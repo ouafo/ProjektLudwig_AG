@@ -1,0 +1,21 @@
+# Speicherort im GitHub-Repository: .github/workflows/neue_projekte.yml
+# Erzeugt jede Woche 3 neue Projekte und lädt die CSV in den Storage-Container "eingang".
+# Zugangsdaten: GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret
+#               Name: STORAGE_CONN   Wert: Verbindungszeichenfolge des Storage-Kontos
+name: Neue Projekte erzeugen
+on:
+  schedule:
+    - cron: "0 6 * * 2"      # jeden Dienstag 06:00 UTC (= 07:00 / 08:00 Uhr in Deutschland)
+  workflow_dispatch:         # Knopf "Run workflow" zum Testen von Hand
+jobs:
+  erzeugen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install azure-storage-blob
+      - run: python generate_projekte.py neu -n 3 --verteilung verteilung.json -o eingang --upload
+        env:
+          STORAGE_CONN: ${{ secrets.STORAGE_CONN }}
