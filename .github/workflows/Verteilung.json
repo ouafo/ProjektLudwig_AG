@@ -1,0 +1,41 @@
+{
+  "mu": 14.884488257606348,
+  "sigma": 1.1908124516052936,
+  "laender": {
+    "CN": {
+      "waehrung": "CNY",
+      "anzahl": 30
+    },
+    "US": {
+      "waehrung": "USD",
+      "anzahl": 14
+    },
+    "GB": {
+      "waehrung": "GBP",
+      "anzahl": 4
+    }
+  },
+  "beschreibungen": [
+    "Ausbau der Digitaldruckkapazitäten",
+    "Automatisierung der Qualitätskontrolle",
+    "Digitalisierung der Druckproduktion",
+    "Digitalisierung des Auftragsmanagements",
+    "Einführung automatisierter Druckprozesse",
+    "Einführung energieeffizienter Druckmaschinen",
+    "Einführung intelligenter Drucksysteme",
+    "Entwicklung nachhaltiger Verpackungen",
+    "Entwicklung neuer Drucktechnologien",
+    "Erweiterung der Produktionskapazitäten",
+    "Implementierung eines ERP-Systems",
+    "Modernisierung der Druckanlagen",
+    "Modernisierung der IT-Infrastruktur",
+    "Optimierung der Lieferkette",
+    "Optimierung der Produktionsprozesse"
+  ],
+  "zaehler": {
+    "projekt": 48,
+    "CN": 30,
+    "US": 14,
+    "GB": 5
+  }
+}
