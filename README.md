@@ -1,143 +1,171 @@
-# Währungsrisiko-Frühwarnsystem für die Ludwig AG
+# Währungsrisiko-Frühwarnsystem für die Print Ludwig AG
 
-Hybride Batch- und Streaming-Datenarchitektur auf **Microsoft Azure** zur kontinuierlichen Überwachung von Fremdwährungsrisiken (`USD`, `GBP`, `CNY` gegenüber `EUR`) in laufenden internationalen Maschinenbauprojekten.
+Frühwarnsystem auf **Microsoft Azure**, das Fremdwährungsrisiken (`USD`, `GBP`, `CNY` gegenüber `EUR`) in laufenden internationalen Projekten überwacht. Es verbindet eine periodische Batch-Verarbeitung der Projektdaten mit einer Echtzeitauswertung der Wechselkurse (Lambda-Architektur) und meldet, wenn die Gewinnreserve eines Projekts durch Kursbewegungen aufgebraucht wird.
 
-Wechselkursschwankungen wirken sich direkt auf offene Kundenforderungen, Materialkosten in Fremdwährung und geplante Projektgewinne aus. Das System verknüpft sekündliche Marktdaten mit wöchentlich wachsenden Projektstammdaten (ca. 10 neue Projekte/Woche), berechnet laufend Prognosegewinne sowie benötigte Risikoreserven (`grün`, `gelb`, `rot`), versendet automatisierte Warn-E-Mails und stellt alle Kennzahlen in einem interaktiven Power-BI-Dashboard bereit.
-
----
-
-## Systemarchitektur
-
-```mermaid
-flowchart LR
-    subgraph Batch["Batch-Pfad (Historie & Projektstammdaten)"]
-        YF_H["Yahoo Finance<br/>(Tageskurse ab 01.01.2026)"] --> HL["historie_laden.py"]
-        GEN["generate_projekte.py<br/>+ verteilung.json"] --> XLS["Stammdaten.xlsx / CSV"]
-        XLS --> ADLS["Azure Data Lake<br/>Storage Gen2"]
-        ADLS --> ADF["Azure Data Factory<br/>(Copy Pipeline)"]
-    end
-
-    subgraph Stream["Streaming-Pfad (Echtzeit-Kurse)"]
-        YF_L["Yahoo Finance<br/>(Live-Kurse / 1s)"] --> KS["kurs_sender.py"]
-        KS --> EVH["Azure Event Hubs<br/>(evh-kurse)"]
-        EVH --> ASA["Azure Stream Analytics<br/>(5s Sliding / 1m Tumbling)"]
-    end
-
-    HL --> SQL[("Azure SQL Database<br/>(Serverless)")]
-    ADF --> SQL
-    ASA --> SQL
-
-    ASA -- "Output: sql_alarm" --> MON["Azure Monitor Alerts"]
-    MON --> MAIL["E-Mail-Benachrichtigung"]
-    SQL --> PBI["Power BI Dashboard<br/>(DirectQuery / Import)"]
-```
-
-### Architekturkomponenten im Überblick
-
-| Schicht | Azure-Dienst / Datei | Aufgabe |
-| :--- | :--- | :--- |
-| **Ingestion (Streaming)** | `kurs_sender.py` + **Azure Event Hubs** | Sekündlicher Abruf von `USD`, `GBP` und `CNY` (259.200 Events/Tag) und Entkopplung über `evh-kurse` (inkl. optionalem Avro-Capture in ADLS Gen2). |
-| **Ingestion (Batch)** | `historie_laden.py`, `generate_projekte.py` + **Azure Data Factory** | Einmaliger Backfill historischer Tageskurse ab `01.01.2026`, Generierung/Pflege der Projektstammdaten (`Stammdaten.xlsx`, `verteilung.json`) und Batch-Import nach Azure SQL. |
-| **Processing & Rules** | **Azure Stream Analytics** | Event-Time-Verarbeitung (`TIMESTAMP BY`), 5-Sekunden-Gleitfenster zur Kursglättung, Reference-Join mit `dbo.projekte` sowie 1-Minuten-Tumbling-Windows für die DB-Persistierung. |
-| **Storage** | **Azure SQL Database** & **ADLS Gen2** | Relationale Speicherung in `dbo.projekte`, `dbo.kursereignisse`, `dbo.projekt_status_aktuell` und `dbo.alarm`; Rohdaten- und Archivablage im Data Lake. |
-| **Alerting** | **Azure Monitor Alerts** | Ereignisgesteuerte E-Mail-Benachrichtigung bei kritischen Reserveengpässen (`risiko_status` = `gelb` oder `rot` auf Ausgang `sql_alarm`). |
-| **Visualization** | **Power BI** | Interaktives Management-Dashboard zur Überwachung von Projektmargen, Reserveauslastung, Wechselkursverläufen und aktiven Warnmeldungen. |
+Das Projekt ist im Rahmen des Vertiefungsprojekts *Data Engineering* im Master Wirtschaftsinformatik an der Hochschule für Wirtschaft und Gesellschaft Ludwigshafen entstanden. Die Print Ludwig AG ist ein fiktives Unternehmen. Die Projektdaten sind simuliert, die Wechselkurse sind reale Marktdaten von Yahoo Finance.
 
 ---
 
-## Repository-Struktur
+## Use Case
+
+Die Print Ludwig AG führt für Kunden in den USA, in Großbritannien und in China mehrmonatige Digitalisierungsprojekte im Druckbereich durch. Die Kunden zahlen in ihrer Landeswährung, die Kosten fallen überwiegend in Euro an, und ein Teil des Materials wird in Fremdwährung bezogen. Ändert sich der Kurs zwischen Vertragsabschluss und Zahlung, ändert sich der Gewinn des Projekts. Jedes Projekt kalkuliert deshalb eine Gewinnreserve ein. Ob sie ausreicht, zeigt eine periodische Auswertung bisher erst spät.
+
+Das System beantwortet laufend folgende Fragen:
+
+1. Welchen Gewinn erwartet die Ludwig AG je Projekt beim aktuellen Kurs?
+2. Wie viel der Gewinnreserve ist bereits verbraucht (Ampel `grün`, `gelb`, `rot`)?
+3. Geht das Risiko vom Kurs, von der Zahlungsmoral des Kunden oder vom Projektverlauf aus?
+4. Wie entwickelt sich das Risiko im Zeitverlauf, und wann wechselt der Status?
+5. Welches finanzielle Ergebnis hat ein Abbruch durch den Kunden?
+
+Bei jedem Statuswechsel entsteht ein Alarm, der per E-Mail verschickt wird. Alle Kennzahlen stehen in einem Power-BI-Dashboard bereit.
+
+
+## Inhalt dieses repositories
 
 ```text
-├── .github/                  # GitHub-Workflows und Repository-Konfiguration
-├── .vscode/                  # Lokale VS-Code-Einstellungen
-├── .env.example              # Vorlage für Azure-Connection-Strings und SQL-Zugangsdaten
-├── .gitignore                # Ausschluss lokaler Secrets (.env) und temporärer Dateien
-├── README.md                 # Projektdokumentation & Architekturübersicht
-├── Stammdaten.xlsx           # Projektstammdaten der Maschinenbauprojekte
-├── generate_projekte.py      # Skript zur Generierung neuer Wochenprojekte (~10 Projekte/Woche)
-├── historie_laden.py         # Einmaliger Import historischer Tageskurse ab 01.01.2026
-├── kurs_sender.py            # Sekündlicher Live-Kurs-Producer für Azure Event Hubs
-└── verteilung.json           # Statistische Verteilungsparameter für die Projektgenerierung
+ProjektLudwig_AG
+├── .github/workflows/
+│   └── neue_projekte.yml     # GitHub Action: wöchentlich neue Projekte erzeugen und hochladen
+├── .vscode/                  # lokale Editor-Einstellungen
+├── .env.example              # Vorlage für Zugangsdaten (nach .env kopieren)
+├── .gitignore                # schließt .env und temporäre Dateien aus
+├── generate_projekte.py      # Generator für Projekt-CSV-Dateien
+├── historie_laden.py         # einmaliger Import historischer Tageskurse
+├── kurs_sender.py            # Live-Kurse an Azure Event Hubs senden
+├── Stammdaten.xlsx           # Projektstammdaten für die Erstinitialisierung
+├── verteilung.json           # Verteilungsparameter und Zähler für neue Projekte
+└── README.md
 ```
+
+| Datei | Zweck | Wird verwendet von |
+| :--- | :--- | :--- |
+| `generate_projekte.py` | Erzeugt Projekt-CSV-Dateien aus den Stammdaten (Modus `start`) oder generiert neue Projekte anhand einer gespeicherten Verteilung (Modus `neu`). Optional lädt es die CSV in den Blob Storage. | lokal, GitHub Action |
+| `Stammdaten.xlsx` | Quelldatei für die einmalige Initialisierung. | `generate_projekte.py start` |
+| `verteilung.json` | Verteilungsparameter und Ausgangszähler für den Modus `neu`. | `generate_projekte.py neu` |
+| `historie_laden.py` | Lädt Tagesschlusskurse ab dem 01.01.2026 (mit Wochenend-Auffüllung) in die Tabelle `dbo.kursereignisse`, damit die Rückrechnung und das Dashboard eine Kurshistorie haben. | einmalig, lokal |
+| `kurs_sender.py` | Ruft USD-, GBP- und CNY-Wechselkurse von Yahoo Finance ab und sendet sie als Ereignisse an Azure Event Hubs. | lokal, während der Demo |
+| `.github/workflows/neue_projekte.yml` | Erzeugt jeden Dienstag um 06:00 UTC drei neue Projekte und lädt sie in den Blob Storage. Manueller Start möglich. | GitHub Actions |
+| `.env.example` | Vorlage für die lokale `.env`-Datei. | alle lokalen Skripte |
+
+**Nicht in diesem Repository:** Die SQL-Objekte (Tabellen, Sichten, Prozeduren), die Stream-Analytics-Abfrage, die Data-Factory-Pipeline, die Logic App und das Power-BI-Dashboard sind in Azure konfiguriert. Ihr Quellcode liegt dem Projektbericht als Anhang bei.
 
 ---
 
-## Quickstart & Einrichtung
+## Voraussetzungen
 
-### 1. Azure-Infrastruktur & Datenbankschema vorbereiten
-1. Ressourcengruppe (`rg-ludwig-<initials>`), **Data Lake Storage Gen2** (Container: `stammdaten`, `archiv`, `capture`), **Event Hubs Namespace** (`evh-kurse`) und **Azure SQL Database** (Serverless, Auto-Pause: `1 hour`) in der Region `Germany West Central` anlegen.
-2. Client-IPv4-Adresse sowie *Azure Services* in der SQL-Firewall freigeben.
-3. Im SQL Query Editor die Zieltabellen `dbo.projekte`, `dbo.kursereignisse`, `dbo.projekt_status_aktuell` und `dbo.alarm` anlegen.
+- Python 3.12 (die GitHub Action verwendet diese Version)
+- Python-Pakete: `pandas`, `openpyxl` (Excel-Eingabe), `azure-storage-blob` (Upload), `yfinance`, `azure-eventhub`, `python-dotenv` (Kurssender), `pymssql` (Kurs-Backfill)
+- Ein Azure-Abonnement mit Blob Storage, Data Factory, Azure SQL-Datenbank, Event Hubs, Stream Analytics und Logic Apps
+- Netzwerkverbindung für Yahoo Finance und Azure
 
-### 2. Lokale Python-Umgebung konfigurieren
-```bash
-conda create -n datasci python=3.11 -y
-conda activate datasci
-pip install azure-eventhub yfinance pandas pymssql python-dotenv openpyxl
+```powershell
+python -m pip install pandas openpyxl azure-storage-blob yfinance azure-eventhub python-dotenv pymssql
 ```
 
-Erstelle eine lokale `.env`-Datei auf Basis von `.env.example`:
-```bash
-cp .env.example .env
-```
-
-Trage deine Zugangsdaten in `.env` ein:
-```env
-EVENT_HUB_CONN_STR="<DEIN_EVENT_HUB_CONNECTION_STRING>"
-EVENT_HUB_NAME="evh-kurse"
-SQL_SERVER="sql-ludwig-<initials>.database.windows.net"
-SQL_DATABASE="db-ludwig-<initials>"
-SQL_USER="<DEIN_SQL_ADMIN>"
-SQL_PASSWORD="<DEIN_SQL_PASSWORT>"
-```
-
-### 3. Batch-Daten & Streaming-Pipeline starten
-1. **Historie laden (einmalig):** Lädt alle Tagesschlusskurse vom `01.01.2026` bis gestern (inkl. Wochenend-Auffüllung) direkt in `dbo.kursereignisse`:
-   ```bash
-   python3 historie_laden.py
-   ```
-2. **Projektstammdaten generieren & importieren:** Neue Wochenprojekte auf Basis von `verteilung.json` erzeugen bzw. `Stammdaten.xlsx` über **Azure Data Factory** in `dbo.projekte` laden:
-   ```bash
-   python3 generate_projekte.py
-   ```
-3. **Stream Analytics starten:** Eingänge (`kurse` als Event Hub, `projekte` als SQL Reference Input) und Ausgänge (`sql-kursereignisse`, `sql_status`, `sql_alarm`) verknüpfen und den Job starten.
-4. **Live-Kurs-Stream starten:**
-   ```bash
-   python3 kurs_sender.py
-   ```
-   *(Für eine Live-Demonstration mit simuliertem 12-%-Kurseinbruch des US-Dollars ab Sekunde 25 kann in `kurs_sender.py` der Parameter `enable_schock_test=True` gesetzt werden.)*
+Die Befehle sind für PowerShell geschrieben. Unter Linux oder macOS gelten Schrägstriche in Pfaden, und Variablen werden mit `export` gesetzt.
 
 ---
 
-## Dashboard-Visualisierung (Power BI)
+## Konfiguration
 
-Zur fachlichen Auswertung für das Projektcontrolling wird **Power BI Desktop** direkt mit der Azure SQL Database verbunden.
+Zugangsdaten gehören nie in Skripte oder in Git. Kopiere die Vorlage und trage die eigenen Werte ein:
 
-### Verbindung & Datenmodell
-1. In **Power BI Desktop** über **Daten abrufen $\rightarrow$ Azure $\rightarrow$ Azure SQL-Datenbank** den Server (`sql-ludwig-<initials>.database.windows.net`) und die Datenbank (`db-ludwig-<initials>`) angeben.
-2. **Speichermodus:**
-   * **DirectQuery** für `dbo.projekt_status_aktuell` und `dbo.alarm` (zeigt aktuelle Risikoänderungen ohne manuellen Import).
-   * **Import** (oder DirectQuery) für `dbo.projekte` und `dbo.kursereignisse` (für schnelle Zeitreihen-Analysen ab dem `01.01.2026`).
-3. **Beziehungen im Datenmodell:** `dbo.projekte[projekt_id]` (`1:*`) verknüpft mit `dbo.projekt_status_aktuell[projekt_id]` und `dbo.alarm[projekt_id]`.
+```powershell
+Copy-Item .env.example .env
+```
 
-### Visualisierungs-Komponenten
-* **KPI-Karten (Management-Übersicht):** Anzahl aktiver Projekte, geplanter Gesamtgewinn vs. aktueller Prognosegewinn (`EUR`), durchschnittliche Reserveauslastung (`%`) sowie Anzahl kritischer Projekte (`gelb` / `rot`).
-* **Projekt-Risikomatrix (`dbo.projekt_status_aktuell`):** Tabellarische Übersicht aller laufenden Projekte mit Ampel-Formatierung nach `risiko_status`, offener Forderungssumme in Euro (`offene_zahlungen_eur`), benötigter Risikoreserve (`benoetigte_reserve_eur`) und identifiziertem `warnungstyp` (`achtung`, `projektrisiko`, `kundenrisiko`, `zahlungsausfall`).
-* **Wechselkurs-Monitoring (`dbo.kursereignisse`):** Liniendiagramm für `USD`, `GBP` und `CNY` (in EUR pro 1 Fremdwährung) über den gesamten Zeitraum vom `01.01.2026` bis zu den aktuellen Minutenwerten inkl. Referenzlinie für den jeweiligen `initial_kurs`.
-* **Live-Alarm-Feed (`dbo.alarm`):** Chronologische Liste ausgelöster Warnmeldungen mit Filteroption nach Währung und Projekt-ID.
+| Variable | Beschreibung | Benötigt für |
+| :--- | :--- | :--- |
+| `EVENT_HUB_CONN_STR` | Verbindungszeichenfolge des Event Hubs | `kurs_sender.py` |
+| `EVENT_HUB_NAME` | Name des Event Hubs, optional (Standard: `evh-kurse`) | `kurs_sender.py` |
+| `SQL_SERVER`, `SQL_DATABASE`, `SQL_USER`, `SQL_PASSWORD` | Zugang zur Azure SQL-Datenbank | `historie_laden.py` |
+| `STORAGE_CONN` | Verbindungszeichenfolge des Storage-Kontos | `generate_projekte.py --upload` (Umgebungsvariable) |
 
----
-
-## Automatisiertes Alerting
-
-Über **Azure Monitor Alerts** im Stream Analytics Job (`Monitoring -> Alerts`) überwacht eine Metrik-Regel den Ausgang `sql_alarm` (`Output Events > 0`, Auswertung jede Minute). Sobald mindestens ein Projekt in den Status `gelb` oder `rot` wechselt, löst die hinterlegte *Action Group* automatisch eine Warn-E-Mail an die Projektverantwortlichen aus.
+Die `.env`-Datei ist durch `.gitignore` ausgeschlossen. Für die GitHub Action wird die Verbindungszeichenfolge als Repository-Secret `STORAGE_CONN` hinterlegt.
 
 ---
 
-## Kostenschonung (Clean-Up nach Tests)
+## Nutzung
+
+Alle Befehle werden im Repository-Ordner ausgeführt.
+
+### 1. Projektdaten aus den Stammdaten initialisieren
+
+```powershell
+python generate_projekte.py start --excel Stammdaten.xlsx -o eingang
+```
+
+Erzeugt `eingang\stammdaten_start.csv`, `eingang\verteilung.json` und den lokalen Projektzähler `eingang\.zaehler.json`.
+
+### 2. Neue Projekte generieren
+
+```powershell
+python generate_projekte.py neu -n 3 --verteilung verteilung.json -o eingang
+```
+
+Legt eine neue CSV-Datei in `eingang` an. `-n` bestimmt die Anzahl der Projekte (Standard: 3). Soll die Verteilung aus dem Initialisierungsschritt verwendet werden, gib `--verteilung eingang\verteilung.json` an. Weitere Optionen zeigt `python generate_projekte.py --help`.
+
+### 3. In den Blob Storage hochladen
+
+```powershell
+$env:STORAGE_CONN = "<Storage-Verbindungszeichenfolge>"
+python generate_projekte.py neu -n 3 --verteilung verteilung.json -o eingang --upload
+```
+
+Das Skript lädt die CSV in den Container `eingang` und speichert die Projektzähler im Container `steuerung` (Blob `zaehler.json`). Ohne `--upload` bleibt der Zähler lokal.
+
+Der Workflow `neue_projekte.yml` führt diesen Schritt automatisch jeden Dienstag um 06:00 UTC aus und lässt sich zusätzlich manuell starten.
+
+### 4. Kurshistorie laden (einmalig)
+
+```powershell
+python historie_laden.py
+```
+
+Schreibt die Tagesschlusskurse seit dem 01.01.2026 in `dbo.kursereignisse`.
+
+### 5. Live-Kurse senden
+
+```powershell
+python kurs_sender.py
+```
+
+Der Sender holt zunächst initiale Kurse von Yahoo Finance. Ein Hintergrundprozess aktualisiert die Online-Kurse alle fünf Sekunden. Pro Sekunde wird ein Event-Hub-Batch mit je einem Ereignis für USD, GBP und CNY gesendet (3 × 86.400 = 259.200 Ereignisse pro Tag). Beenden mit `Strg+C`.
+
+Für eine Live-Demonstration lässt sich ein simulierter Kurseinbruch des US-Dollars um 12 % ab Sekunde 25 einschalten, indem in `kurs_sender.py` der Parameter `enable_schock_test=True` gesetzt wird.
+
+---
+
+## Gesamtablauf einer Demo
+
+1. Azure-Ressourcen anlegen: Blob Storage (Container `eingang`, `verarbeitet`, `steuerung`), Event Hubs (`evh-kurse`), Azure SQL-Datenbank (Serverless), Data Factory, Stream Analytics, Logic App. Die SQL-Firewall muss die eigene IP-Adresse und Azure-Dienste zulassen.
+2. SQL-Objekte aus dem Projektbericht-Anhang einspielen (Tabellen, Sichten, Prozeduren).
+3. Projektdaten initialisieren und hochladen (Schritte 1 und 3), danach `historie_laden.py` ausführen.
+4. Die Data-Factory-Pipeline laden lassen. Sie ruft `batch.sp_batch_aktualisieren` auf, das Batch-Tabellen und Historie füllt.
+5. Den Stream-Analytics-Job starten. Eingänge: Event Hub `kurse` und SQL-Referenzdaten `projekt_stand`. Ausgänge: `historische_projekt_status` und `alarm`.
+6. `kurs_sender.py` starten. Im Dashboard ändern sich Ampeln und Kurse, bei einem Statuswechsel entsteht ein Alarm und die E-Mail geht raus.
+
+
+## Kosten und Aufräumen
 
 > [!WARNING]
-> Um das *Azure for Students*-Guthaben zu schonen, sollten nach jedem Testlauf folgende Schritte durchgeführt werden:
-> 1. Den lokalen Producer `kurs_sender.py` im Terminal mit **`Strg + C`** beenden.
-> 2. Den **Azure Stream Analytics Job** im Azure Portal über **"Stop job"** anhalten (Abrechnung erfolgt pro laufender Stunde).
-> 3. Die **Azure SQL Database (Serverless)** wechselt nach 1 Stunde ohne Schreibzugriffe automatisch in den kostenlosen Pause-Modus.
+> Um das Guthaben des Azure-for-Students-Abonnements zu schonen, nach jedem Test:
+> 1. `kurs_sender.py` mit `Strg+C` beenden.
+> 2. Den **Stream-Analytics-Job** im Azure Portal mit „Stop job" anhalten (Abrechnung pro laufender Stunde).
+> 3. Die serverlose **SQL-Datenbank** pausiert nach einer Stunde ohne Aktivität automatisch. Die Logic App fragt die Datenbank regelmäßig ab und hält sie wach, deshalb die Logic App nach den Tests deaktivieren.
+
+---
+
+## Wie es weitergeht
+
+Der Projektbericht beschreibt Anwendungsfall, Big-Data-Merkmale, Datenmodell, Berechnungslogik, Architektur, Umsetzung und Evaluation. Die Formeln stehen im Anhang (Formelsammlung).
+
+Mögliche Weiterentwicklungen:
+
+- Regeln und Schwellen (Teiler 1,20, Gewinnanteil 20 %, Reserve 25 %, Verzug ab 14 Tagen) in eine **Konfigurationstabelle** auslagern.
+- Alarmversand direkt aus dem Stream über **Service Bus** statt über die Abfrage der Datenbank.
+- **Rollen- und Zugriffskonzept** für Datenbank und Dienste, höhere Ausfallsicherheit der Datenbank.
+- Warnschwellen mit **echten Projektdaten kalibrieren** und einen realistischeren Abbruchprozess abbilden.
+- Auf dieser Basis **Empfehlungen zur Kurssicherung** ableiten.
+
